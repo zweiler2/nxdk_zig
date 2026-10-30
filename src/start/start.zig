@@ -64,18 +64,12 @@ pub export fn main() u8 {
     }
 
     const gpa = debug_allocator.allocator();
-    _ = debug_allocator.deinit(); // Leaks do not affect return code.
+    defer _ = debug_allocator.deinit(); // Leaks do not affect return code.
 
     const arena_backing_allocator = std.heap.page_allocator;
 
     var arena_allocator: std.heap.ArenaAllocator = .init(arena_backing_allocator);
     defer arena_allocator.deinit();
-
-    var threaded: std.Io.Threaded = .init(gpa, .{
-        .argv0 = .init(.{ .vector = &.{} }),
-        .environ = .empty,
-    });
-    defer threaded.deinit();
 
     var environ_map = std.process.Environ.createMap(.empty, gpa) catch |err|
         std.debug.panic("failed to parse environment variables: {t}", .{err});
@@ -91,7 +85,7 @@ pub export fn main() u8 {
         },
         .arena = &arena_allocator,
         .gpa = gpa,
-        .io = threaded.io(),
+        .io = @import("debug_io.zig").debug_io,
         .environ_map = &environ_map,
         .preopens = preopens,
     }));

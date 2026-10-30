@@ -20,6 +20,9 @@ const vtable: std.Io.VTable = blk: {
     vt.fileStat = fileStat;
     vt.fileSetLength = fileSetLength;
     vt.fileClose = fileClose;
+    vt.now = now;
+    vt.clockResolution = clockResolution;
+    vt.sleep = sleep;
     break :blk vt;
 };
 
@@ -102,6 +105,67 @@ fn unlockStderr(userdata: ?*anyopaque) void {
 
 fn swapCancelProtection(_: ?*anyopaque, _: std.Io.CancelProtection) std.Io.CancelProtection {
     return .unblocked;
+}
+
+/// Monotonic time source: the CPU timestamp counter, converted to nanoseconds.
+/// nxdk's winapi binds QueryPerformanceCounter to `__rdtsc` and reports the TSC
+/// frequency (733333333 Hz), so it works on both hardware and xemu.
+fn ticksNanoseconds() i96 {
+    var frequency: xboxkrnl.xboxdef.LARGE_INTEGER = undefined;
+    var counter: xboxkrnl.xboxdef.LARGE_INTEGER = undefined;
+    if (winapi.profileapi.QueryPerformanceFrequency(&frequency) == 0) {
+        return 0;
+    }
+    if (winapi.profileapi.QueryPerformanceCounter(&counter) == 0) {
+        return 0;
+    }
+    if (frequency.QuadPart <= 0) {
+        return 0;
+    }
+    return @divTrunc(@as(i96, counter.QuadPart) * std.time.ns_per_s, @as(i96, frequency.QuadPart));
+}
+
+/// `std.Io` clock source. `.real` comes from the kernel's wall clock (the same
+/// value Windows exposes as FILETIME, 100ns ticks since 1601); everything else
+/// is monotonic. The kernel exposes no per-process/thread CPU accounting, so the
+/// cpu clocks fall back to monotonic wall time.
+fn now(_: ?*anyopaque, clock: std.Io.Clock) std.Io.Timestamp {
+    return switch (clock) {
+        .real => blk: {
+            var file_time: winapi.minwinbase.FILETIME = undefined;
+            winapi.sysinfoapi.GetSystemTimeAsFileTime(&file_time);
+            const ticks: i96 = (@as(i96, file_time.dwHighDateTime) << 32) | @as(i96, file_time.dwLowDateTime);
+            break :blk .{ .nanoseconds = ticks * 100 + std.time.epoch.windows * std.time.ns_per_s };
+        },
+        .awake, .boot, .cpu_process, .cpu_thread => .{ .nanoseconds = ticksNanoseconds() },
+    };
+}
+
+fn clockResolution(userdata: ?*anyopaque, clock: std.Io.Clock) std.Io.Clock.ResolutionError!std.Io.Duration {
+    _ = userdata;
+    return switch (clock) {
+        // The kernel updates its system time once per scheduler tick (~1ms on
+        // real hardware); do not advertise the 100ns FILETIME tick size.
+        .real => .fromNanoseconds(1 * std.time.ns_per_ms),
+        .awake, .boot, .cpu_process, .cpu_thread => .fromNanoseconds(1),
+    };
+}
+
+fn sleep(userdata: ?*anyopaque, timeout: std.Io.Timeout) std.Io.Cancelable!void {
+    _ = userdata;
+    const ns: i96 = switch (timeout) {
+        .none => return,
+        .duration => |d| d.raw.nanoseconds,
+        .deadline => |d| d.raw.durationTo(now(null, d.clock)).nanoseconds,
+    };
+    if (ns <= 0) return;
+    // Sleep() takes integral milliseconds; round up so a short sleep still
+    // yields control instead of turning into a busy no-op.
+    const ms: u32 = @intCast(@min(
+        @divTrunc(ns + std.time.ns_per_ms - 1, std.time.ns_per_ms),
+        @as(i96, std.math.maxInt(u32)),
+    ));
+    winapi.synchapi.Sleep(ms);
 }
 
 fn fileWritePositional(
