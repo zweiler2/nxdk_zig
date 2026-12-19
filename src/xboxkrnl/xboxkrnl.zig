@@ -1483,7 +1483,7 @@ pub const _DEVICE_CAPABILITIES = extern struct {
     Reserved: u14,
     Address: xboxdef.ULONG,
     UINumber: xboxdef.ULONG,
-    DeviceState: [@intFromEnum(SYSTEM_POWER_STATE.PowerSystemMaximum)]DEVICE_POWER_STATE,
+    DeviceState: [@backingInt(SYSTEM_POWER_STATE.PowerSystemMaximum)]DEVICE_POWER_STATE,
     SystemWake: SYSTEM_POWER_STATE,
     DeviceWake: DEVICE_POWER_STATE,
     D1Latency: xboxdef.ULONG,
@@ -4294,3 +4294,16 @@ pub extern fn KeWaitForMultipleObjects(
 pub extern fn DbgPrint(Format: [*c]const u8, ...) callconv(CDECL) xboxdef.ULONG;
 
 // TODO: Finish defining the rest.
+
+pub const FirmwareReentry = enum(c_int) {
+    HaltRoutine = 0,
+    RebootRoutine = 1,
+    QuickRebootRoutine = 2,
+    KdRebootRoutine = 3,
+    FatalErrorRebootRoutine = 4,
+    MaximumRoutine = 5,
+};
+
+pub extern fn HalReturnToFirmware(
+    Routine: FirmwareReentry,
+) callconv(NTAPI) noreturn;
